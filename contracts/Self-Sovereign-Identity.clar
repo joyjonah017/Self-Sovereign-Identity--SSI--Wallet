@@ -256,3 +256,108 @@
     next-request-nonce: (var-get next-request-nonce)
   }
 )
+
+(define-map credential-analytics
+  (string-ascii 32)
+  {
+    total-issued: uint,
+    total-used: uint,
+    total-active: uint,
+    last-used: uint,
+    popularity-score: uint
+  }
+)
+
+(define-map issuer-reputation
+  principal
+  {
+    credentials-issued: uint,
+    credentials-used: uint,
+    credentials-revoked: uint,
+    reputation-score: uint,
+    last-activity: uint
+  }
+)
+
+(define-map holder-reputation
+  principal
+  {
+    credentials-held: uint,
+    proofs-shared: uint,
+    proofs-approved: uint,
+    activity-score: uint,
+    last-activity: uint
+  }
+)
+
+(define-public (track-credential-usage (credential-type (string-ascii 32)) (holder principal))
+  (let (
+    (current-analytics (default-to { total-issued: u0, total-used: u0, total-active: u0, last-used: u0, popularity-score: u0 }
+      (map-get? credential-analytics credential-type)))
+    (current-holder-rep (default-to { credentials-held: u0, proofs-shared: u0, proofs-approved: u0, activity-score: u0, last-activity: u0 }
+      (map-get? holder-reputation holder)))
+  )
+    (map-set credential-analytics credential-type
+      (merge current-analytics {
+        total-used: (+ (get total-used current-analytics) u1),
+        last-used: stacks-block-height,
+        popularity-score: (+ (get popularity-score current-analytics) u10)
+      })
+    )
+    (ok (map-set holder-reputation holder
+      (merge current-holder-rep {
+        proofs-shared: (+ (get proofs-shared current-holder-rep) u1),
+        activity-score: (+ (get activity-score current-holder-rep) u5),
+        last-activity: stacks-block-height
+      })
+    ))
+  )
+)
+
+(define-public (update-issuer-reputation (issuer principal) (action (string-ascii 10)))
+  (let (
+    (current-rep (default-to { credentials-issued: u0, credentials-used: u0, credentials-revoked: u0, reputation-score: u0, last-activity: u0 }
+      (map-get? issuer-reputation issuer)))
+    (score-change (if (is-eq action "issued") u15 (if (is-eq action "used") u10 (to-uint (- 5)))))
+  )
+    (ok (map-set issuer-reputation issuer
+      (merge current-rep {
+        credentials-issued: (if (is-eq action "issued") (+ (get credentials-issued current-rep) u1) (get credentials-issued current-rep)),
+        credentials-used: (if (is-eq action "used") (+ (get credentials-used current-rep) u1) (get credentials-used current-rep)),
+        credentials-revoked: (if (is-eq action "revoked") (+ (get credentials-revoked current-rep) u1) (get credentials-revoked current-rep)),
+        reputation-score: (+ (get reputation-score current-rep) score-change),
+        last-activity: stacks-block-height
+      })
+    ))
+  )
+)
+
+(define-read-only (get-credential-analytics (credential-type (string-ascii 32)))
+  (map-get? credential-analytics credential-type)
+)
+
+(define-read-only (get-issuer-reputation (issuer principal))
+  (map-get? issuer-reputation issuer)
+)
+
+(define-read-only (get-holder-reputation (holder principal))
+  (map-get? holder-reputation holder)
+)
+
+(define-read-only (get-top-credential-types)
+  (ok "analytics-available")
+)
+
+(define-read-only (calculate-trust-score (issuer principal))
+  (match (map-get? issuer-reputation issuer)
+    rep (let (
+      (base-score (get reputation-score rep))
+      (usage-ratio (if (> (get credentials-issued rep) u0) 
+        (/ (* (get credentials-used rep) u100) (get credentials-issued rep)) u0))
+      (revocation-penalty (* (get credentials-revoked rep) u10))
+    )
+      (if (> base-score revocation-penalty) (+ base-score usage-ratio (- revocation-penalty)) u0)
+    )
+    u0
+  )
+)
