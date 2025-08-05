@@ -6,6 +6,10 @@
 (define-constant ERR_ALREADY_EXISTS (err u104))
 (define-constant ERR_INVALID_PROOF_REQUEST (err u105))
 
+(define-constant ERR_DELEGATION_NOT_FOUND (err u106))
+(define-constant ERR_DELEGATION_EXPIRED (err u107))
+(define-constant ERR_INVALID_PERMISSIONS (err u108))
+
 (define-map credentials
   { holder: principal, credential-id: (string-ascii 64) }
   {
@@ -360,4 +364,118 @@
     )
     u0
   )
+)
+
+
+
+(define-map credential-delegations
+  { owner: principal, delegate: principal, credential-id: (string-ascii 64) }
+  {
+    permissions: (list 3 (string-ascii 16)),
+    granted-at: uint,
+    expires-at: uint,
+    active: bool,
+    purpose: (string-ascii 128)
+  }
+)
+
+(define-map delegation-permissions
+  principal
+  {
+    total-delegations: uint,
+    active-delegations: uint,
+    last-delegation: uint
+  }
+)
+
+(define-public (grant-credential-permission
+  (delegate principal)
+  (credential-id (string-ascii 64))
+  (permissions (list 3 (string-ascii 16)))
+  (expires-in-blocks uint)
+  (purpose (string-ascii 128))
+)
+  (let (
+    (owner tx-sender)
+    (credential (unwrap! (map-get? credentials { holder: owner, credential-id: credential-id }) ERR_CREDENTIAL_NOT_FOUND))
+    (delegation-key { owner: owner, delegate: delegate, credential-id: credential-id })
+  )
+    (asserts! (> (len permissions) u0) ERR_INVALID_PERMISSIONS)
+    (asserts! (> expires-in-blocks u0) ERR_INVALID_PERMISSIONS)
+    (asserts! (is-none (map-get? credential-delegations delegation-key)) ERR_ALREADY_EXISTS)
+    (let (
+      (current-perms (default-to { total-delegations: u0, active-delegations: u0, last-delegation: u0 }
+        (map-get? delegation-permissions delegate)))
+    )
+      (map-set delegation-permissions delegate
+        (merge current-perms {
+          total-delegations: (+ (get total-delegations current-perms) u1),
+          active-delegations: (+ (get active-delegations current-perms) u1),
+          last-delegation: stacks-block-height
+        })
+      )
+      (ok (map-set credential-delegations delegation-key {
+        permissions: permissions,
+        granted-at: stacks-block-height,
+        expires-at: (+ stacks-block-height expires-in-blocks),
+        active: true,
+        purpose: purpose
+      }))
+    )
+  )
+)
+
+(define-public (revoke-credential-permission
+  (delegate principal)
+  (credential-id (string-ascii 64))
+)
+  (let (
+    (owner tx-sender)
+    (delegation-key { owner: owner, delegate: delegate, credential-id: credential-id })
+    (delegation (unwrap! (map-get? credential-delegations delegation-key) ERR_DELEGATION_NOT_FOUND))
+  )
+    (asserts! (get active delegation) ERR_DELEGATION_NOT_FOUND)
+    (let (
+      (current-perms (default-to { total-delegations: u0, active-delegations: u0, last-delegation: u0 }
+        (map-get? delegation-permissions delegate)))
+    )
+      (map-set delegation-permissions delegate
+        (merge current-perms {
+          active-delegations: (if (> (get active-delegations current-perms) u0)
+            (- (get active-delegations current-perms) u1) u0)
+        })
+      )
+      (ok (map-set credential-delegations delegation-key
+        (merge delegation { active: false })
+      ))
+    )
+  )
+)
+
+(define-read-only (get-credential-delegation
+  (owner principal)
+  (delegate principal)
+  (credential-id (string-ascii 64))
+)
+  (map-get? credential-delegations { owner: owner, delegate: delegate, credential-id: credential-id })
+)
+
+(define-read-only (check-delegation-permission
+  (owner principal)
+  (delegate principal)
+  (credential-id (string-ascii 64))
+  (required-permission (string-ascii 16))
+)
+  (match (map-get? credential-delegations { owner: owner, delegate: delegate, credential-id: credential-id })
+    delegation (and
+      (get active delegation)
+      (< stacks-block-height (get expires-at delegation))
+      (is-some (index-of? (get permissions delegation) required-permission))
+    )
+    false
+  )
+)
+
+(define-read-only (get-delegate-stats (delegate principal))
+  (map-get? delegation-permissions delegate)
 )
