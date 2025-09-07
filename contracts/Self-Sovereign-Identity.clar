@@ -10,6 +10,10 @@
 (define-constant ERR_DELEGATION_EXPIRED (err u107))
 (define-constant ERR_INVALID_PERMISSIONS (err u108))
 
+(define-constant ERR_TEMPLATE_NOT_FOUND (err u109))
+(define-constant ERR_TEMPLATE_VALIDATION_FAILED (err u110))
+(define-constant ERR_TEMPLATE_ALREADY_EXISTS (err u111))
+
 (define-map credentials
   { holder: principal, credential-id: (string-ascii 64) }
   {
@@ -478,4 +482,135 @@
 
 (define-read-only (get-delegate-stats (delegate principal))
   (map-get? delegation-permissions delegate)
+)
+
+
+(define-map credential-templates
+  { template-id: (string-ascii 32), issuer: principal }
+  {
+    name: (string-ascii 64),
+    schema-fields: (list 10 (string-ascii 32)),
+    required-fields: (list 10 (string-ascii 32)),
+    default-expiry-blocks: (optional uint),
+    validation-rules: (string-ascii 256),
+    template-version: uint,
+    created-at: uint,
+    active: bool
+  }
+)
+
+(define-map template-usage-stats
+  (string-ascii 32)
+  {
+    total-credentials: uint,
+    active-credentials: uint,
+    last-used: uint,
+    issuer-count: uint
+  }
+)
+
+(define-data-var template-nonce uint u0)
+
+(define-public (create-credential-template
+  (template-id (string-ascii 32))
+  (name (string-ascii 64))
+  (schema-fields (list 10 (string-ascii 32)))
+  (required-fields (list 10 (string-ascii 32)))
+  (default-expiry-blocks (optional uint))
+  (validation-rules (string-ascii 256))
+)
+  (let ((issuer tx-sender))
+    (asserts! (is-some (map-get? trusted-issuers issuer)) ERR_INVALID_ISSUER)
+    (asserts! (is-none (map-get? credential-templates { template-id: template-id, issuer: issuer })) ERR_TEMPLATE_ALREADY_EXISTS)
+    (asserts! (> (len schema-fields) u0) ERR_TEMPLATE_VALIDATION_FAILED)
+    (let (
+      (current-stats (default-to { total-credentials: u0, active-credentials: u0, last-used: u0, issuer-count: u0 }
+        (map-get? template-usage-stats template-id)))
+    )
+      (map-set template-usage-stats template-id
+        (merge current-stats { issuer-count: (+ (get issuer-count current-stats) u1) })
+      )
+      (var-set template-nonce (+ (var-get template-nonce) u1))
+      (ok (map-set credential-templates
+        { template-id: template-id, issuer: issuer }
+        {
+          name: name,
+          schema-fields: schema-fields,
+          required-fields: required-fields,
+          default-expiry-blocks: default-expiry-blocks,
+          validation-rules: validation-rules,
+          template-version: u1,
+          created-at: stacks-block-height,
+          active: true
+        }
+      ))
+    )
+  )
+)
+
+(define-public (issue-credential-from-template
+  (template-id (string-ascii 32))
+  (holder principal)
+  (credential-id (string-ascii 64))
+  (data-hash (buff 32))
+  (custom-expiry (optional uint))
+  (metadata (string-ascii 256))
+)
+  (let (
+    (issuer tx-sender)
+    (template (unwrap! (map-get? credential-templates { template-id: template-id, issuer: issuer }) ERR_TEMPLATE_NOT_FOUND))
+  )
+    (asserts! (get active template) ERR_TEMPLATE_NOT_FOUND)
+    (asserts! (is-none (map-get? credentials { holder: holder, credential-id: credential-id })) ERR_ALREADY_EXISTS)
+    (let (
+      (expiry-blocks (match custom-expiry
+        custom-exp (some (+ stacks-block-height custom-exp))
+        (match (get default-expiry-blocks template)
+          default-exp (some (+ stacks-block-height default-exp))
+          none
+        )
+      ))
+      (current-stats (default-to { total-credentials: u0, active-credentials: u0, last-used: u0, issuer-count: u0 }
+        (map-get? template-usage-stats template-id)))
+    )
+      (map-set template-usage-stats template-id
+        (merge current-stats {
+          total-credentials: (+ (get total-credentials current-stats) u1),
+          active-credentials: (+ (get active-credentials current-stats) u1),
+          last-used: stacks-block-height
+        })
+      )
+      (map-set credentials
+        { holder: holder, credential-id: credential-id }
+        {
+          issuer: issuer,
+          credential-type: template-id,
+          data-hash: data-hash,
+          issued-at: stacks-block-height,
+          expires-at: expiry-blocks,
+          revoked: false,
+          metadata: metadata
+        }
+      )
+      (ok template-id)
+    )
+  )
+)
+
+(define-read-only (get-credential-template (template-id (string-ascii 32)) (issuer principal))
+  (map-get? credential-templates { template-id: template-id, issuer: issuer })
+)
+
+(define-read-only (get-template-usage-stats (template-id (string-ascii 32)))
+  (map-get? template-usage-stats template-id)
+)
+
+(define-read-only (validate-template-compliance (template-id (string-ascii 32)) (issuer principal) (field-count uint))
+  (match (map-get? credential-templates { template-id: template-id, issuer: issuer })
+    template (and
+      (get active template)
+      (>= field-count (len (get required-fields template)))
+    )
+    false
+  )
 )
