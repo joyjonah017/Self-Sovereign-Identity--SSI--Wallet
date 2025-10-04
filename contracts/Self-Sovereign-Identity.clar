@@ -14,6 +14,10 @@
 (define-constant ERR_TEMPLATE_VALIDATION_FAILED (err u110))
 (define-constant ERR_TEMPLATE_ALREADY_EXISTS (err u111))
 
+(define-constant ERR_TRANSFER_NOT_FOUND (err u112))
+(define-constant ERR_TRANSFER_ALREADY_PENDING (err u113))
+(define-constant ERR_INVALID_RECIPIENT (err u114))
+
 (define-map credentials
   { holder: principal, credential-id: (string-ascii 64) }
   {
@@ -613,4 +617,91 @@
     )
     false
   )
+)
+
+(define-map pending-transfers
+  { holder: principal, credential-id: (string-ascii 64) }
+  {
+    recipient: principal,
+    initiated-at: uint,
+    expires-at: uint,
+    reason: (string-ascii 128)
+  }
+)
+
+(define-map transfer-history
+  { credential-id: (string-ascii 64), transfer-id: uint }
+  {
+    from: principal,
+    to: principal,
+    transferred-at: uint,
+    reason: (string-ascii 128)
+  }
+)
+
+(define-data-var transfer-counter uint u0)
+
+(define-public (initiate-transfer 
+  (credential-id (string-ascii 64))
+  (recipient principal)
+  (expires-in-blocks uint)
+  (reason (string-ascii 128))
+)
+  (let (
+    (holder tx-sender)
+    (credential (unwrap! (map-get? credentials { holder: holder, credential-id: credential-id }) ERR_CREDENTIAL_NOT_FOUND))
+  )
+    (asserts! (not (is-eq holder recipient)) ERR_INVALID_RECIPIENT)
+    (asserts! (not (get revoked credential)) ERR_CREDENTIAL_NOT_FOUND)
+    (asserts! (is-none (map-get? pending-transfers { holder: holder, credential-id: credential-id })) ERR_TRANSFER_ALREADY_PENDING)
+    (ok (map-set pending-transfers
+      { holder: holder, credential-id: credential-id }
+      {
+        recipient: recipient,
+        initiated-at: stacks-block-height,
+        expires-at: (+ stacks-block-height expires-in-blocks),
+        reason: reason
+      }
+    ))
+  )
+)
+
+(define-public (accept-transfer (from principal) (credential-id (string-ascii 64)))
+  (let (
+    (recipient tx-sender)
+    (transfer (unwrap! (map-get? pending-transfers { holder: from, credential-id: credential-id }) ERR_TRANSFER_NOT_FOUND))
+    (credential (unwrap! (map-get? credentials { holder: from, credential-id: credential-id }) ERR_CREDENTIAL_NOT_FOUND))
+  )
+    (asserts! (is-eq recipient (get recipient transfer)) ERR_UNAUTHORIZED)
+    (asserts! (< stacks-block-height (get expires-at transfer)) ERR_CREDENTIAL_EXPIRED)
+    (map-delete credentials { holder: from, credential-id: credential-id })
+    (map-set credentials { holder: recipient, credential-id: credential-id } credential)
+    (map-set transfer-history
+      { credential-id: credential-id, transfer-id: (var-get transfer-counter) }
+      {
+        from: from,
+        to: recipient,
+        transferred-at: stacks-block-height,
+        reason: (get reason transfer)
+      }
+    )
+    (var-set transfer-counter (+ (var-get transfer-counter) u1))
+    (map-delete pending-transfers { holder: from, credential-id: credential-id })
+    (ok true)
+  )
+)
+
+(define-public (cancel-transfer (credential-id (string-ascii 64)))
+  (let ((holder tx-sender))
+    (asserts! (is-some (map-get? pending-transfers { holder: holder, credential-id: credential-id })) ERR_TRANSFER_NOT_FOUND)
+    (ok (map-delete pending-transfers { holder: holder, credential-id: credential-id }))
+  )
+)
+
+(define-read-only (get-pending-transfer (holder principal) (credential-id (string-ascii 64)))
+  (map-get? pending-transfers { holder: holder, credential-id: credential-id })
+)
+
+(define-read-only (get-transfer-history (credential-id (string-ascii 64)) (transfer-id uint))
+  (map-get? transfer-history { credential-id: credential-id, transfer-id: transfer-id })
 )
