@@ -9,6 +9,10 @@ requirements = []
 path = 'contracts/Self-Sovereign-Identity.clar'
 clarity_version = 3
 epoch = 3.1
+[contracts.credential-endorsement]
+path = 'contracts/credential-endorsement.clar'
+clarity_version = 3
+epoch = 3.1
 [repl.analysis]
 passes = ['check_checker']
 
